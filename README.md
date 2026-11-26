@@ -4,6 +4,8 @@
 [![Platform](https://img.shields.io/badge/platform-Android%20TV-green)](#supported-versions)
 [![License](https://img.shields.io/github/license/aravindbuilds/TelegramVideoTV)](LICENSE)
 
+**Working notes:** [TODO](TODO.md) | [Changelog](CHANGELOG.md)
+
 **Turn your Telegram into a private Netflix for your TV.** TGTV is a free, open-source
 Android TV app that you sideload onto your Android TV to browse, stream and download videos stored
 in your Telegram account — Saved Messages, private library groups, channels.
