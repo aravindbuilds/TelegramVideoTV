@@ -15,6 +15,21 @@
         android:scaleType="centerCrop"
         android:background="#101010" />
 
+    <!-- Close affordance: dismisses the card from this row only. The saved
+         resume position is untouched, like the phone app. -->
+    <ImageButton
+        android:id="@+id/btnDismiss"
+        android:layout_width="30dip"
+        android:layout_height="30dip"
+        android:layout_gravity="top|end"
+        android:layout_margin="6dip"
+        android:background="@drawable/bg_circle_red"
+        android:contentDescription="Remove from Continue Watching"
+        android:focusable="true"
+        android:focusableInTouchMode="true"
+        android:padding="4dip"
+        android:src="@drawable/ic_x" />
+
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"

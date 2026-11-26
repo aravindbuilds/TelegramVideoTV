@@ -33,10 +33,29 @@ object Watchlist {
         } else {
             list.add(0, video)
         }
+        save(context, list)
+        return !had
+    }
+
+    /**
+     * Idempotent membership used by a series card: it adds or removes every
+     * episode without flipping the other ones. Needed because a whole show's
+     * episodes can already be partly bookmarked.
+     */
+    fun setMembership(context: Context, video: VideoItem, listed: Boolean) {
+        val list = all(context).toMutableList()
+        val exists = list.any { it.messageId == video.messageId && it.chatTitle == video.chatTitle }
+        if (listed && !exists) list.add(0, video)
+        if (!listed && exists) {
+            list.removeAll { it.messageId == video.messageId && it.chatTitle == video.chatTitle }
+        }
+        save(context, list)
+    }
+
+    private fun save(context: Context, list: List<VideoItem>) {
         val json = JSONArray()
         list.forEach { json.put(encode(it)) }
         prefs(context).edit().putString(KEY, json.toString()).apply()
-        return !had
     }
 
     private fun encode(v: VideoItem) = JSONObject().apply {
@@ -49,6 +68,11 @@ object Watchlist {
         put("mimeType", v.mimeType)
         put("fileName", v.fileName)
         put("thumbnailFileId", v.thumbnailFileId)
+        // Identity fields are needed to play a bookmark after a TDLib restart;
+        // older bookmarks decode with the defaults below.
+        put("chatId", v.chatId)
+        put("remoteFileId", v.remoteFileId)
+        put("fileKind", v.fileKind)
     }
 
     private fun decode(o: JSONObject) = runCatching {
@@ -62,6 +86,9 @@ object Watchlist {
             o.optString("mimeType"),
             o.optString("fileName", o.optString("title")),
             o.getInt("thumbnailFileId"),
+            o.getLong("chatId"),
+            o.optString("remoteFileId"),
+            o.optString("fileKind"),
         )
     }.getOrNull()
 

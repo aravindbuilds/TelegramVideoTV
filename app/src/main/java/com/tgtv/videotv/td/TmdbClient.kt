@@ -21,6 +21,9 @@ object TmdbClient {
     /** Project's own TMDB v3 read key, embedded so metadata works out of the box. */
     private const val BUILT_IN_KEY = "504feaa166d6202f433c3e09869ebbf5"
 
+    /** One top-billed actor with the role they played (mobile's cast row). */
+    data class CastMember(val name: String, val character: String, val profilePath: String?)
+
     data class Info(
         val title: String,
         val year: Int?,
@@ -42,6 +45,12 @@ object TmdbClient {
         val directors: List<String> = emptyList(),
         /** Crew members credited as Screenplay / Writer; details pass only. */
         val writers: List<String> = emptyList(),
+        /** Cast with characters/profile art, used by the phone app's cast row. */
+        val cast: List<CastMember> = emptyList(),
+        /** Official transparent title treatment (poster logo) for the hero. */
+        val logoPath: String? = null,
+        /** Disk-cache key this Info was resolved under (internal). */
+        val cacheKey: String? = null,
     )
 
     /** Sentinel for "TMDB has no such title" (ConcurrentHashMap rejects nulls). */
@@ -76,6 +85,15 @@ object TmdbClient {
     private fun saveDisk(key: String, info: Info) {
         val f = diskFileFor(key) ?: return
         runCatching {
+            val cast = org.json.JSONArray()
+            info.cast.forEach { c ->
+                cast.put(
+                    org.json.JSONObject()
+                        .put("n", c.name)
+                        .put("c", c.character)
+                        .put("p", c.profilePath ?: ""),
+                )
+            }
             val o = org.json.JSONObject()
                 .put("title", info.title)
                 .put("overview", info.overview)
@@ -89,10 +107,13 @@ object TmdbClient {
             info.tagline?.let { o.put("tagline", it) }
             info.status?.let { o.put("status", it) }
             info.releaseDate?.let { o.put("releaseDate", it) }
+            info.logoPath?.let { o.put("logoPath", it) }
+            info.cacheKey?.let { o.put("cacheKey", it) }
             if (info.genres.isNotEmpty()) o.put("genres", org.json.JSONArray(info.genres))
             if (info.starring.isNotEmpty()) o.put("starring", org.json.JSONArray(info.starring))
             if (info.directors.isNotEmpty()) o.put("directors", org.json.JSONArray(info.directors))
             if (info.writers.isNotEmpty()) o.put("writers", org.json.JSONArray(info.writers))
+            if (info.cast.isNotEmpty()) o.put("cast", cast)
             f.writeText(o.toString())
         }
     }
@@ -106,6 +127,19 @@ object TmdbClient {
                 o.optJSONArray(name)?.let { arr ->
                     (0 until arr.length()).map { arr.optString(it) }
                 } ?: emptyList()
+            val cast = mutableListOf<CastMember>()
+            o.optJSONArray("cast")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val c = arr.getJSONObject(i)
+                    cast.add(
+                        CastMember(
+                            c.optString("n"),
+                            c.optString("c"),
+                            c.optString("p").ifBlank { null },
+                        ),
+                    )
+                }
+            }
             Info(
                 title = o.getString("title"),
                 year = o.optInt("year", -1).takeIf { it >= 0 },
@@ -123,6 +157,9 @@ object TmdbClient {
                 starring = list("starring"),
                 directors = list("directors"),
                 writers = list("writers"),
+                cast = cast,
+                logoPath = o.optString("logoPath").ifBlank { null },
+                cacheKey = o.optString("cacheKey").ifBlank { null },
             )
         }.getOrNull()
     }
@@ -147,7 +184,7 @@ object TmdbClient {
     /** TV season/episode markers that break series-name matching:
      *  "S01E05", "1x05", "Season 2 Episode 3", "EP05", "e12". */
     private val EPISODE_MARKERS = Regex(
-        """(?i)\b(?:s\d{1,2}[\s._-]?e\d{1,4}|s\d{1,2}\b|\d{1,2}x\d{1,3}|season[\s._-]?\d{1,2}(?:[\s._-]*(?:episode|ep)[\s._-]?\d{1,4})?|episode[\s._-]?\d{1,4}|ep[\s._-]?\d{1,4}|e\d{2,4})\b""",
+        """(?i)\b(?:s\d{1,2}[\s._-]?(?:episode|ep)[\s._-]?\d{1,4}|s\d{1,2}[\s._-]?e\d{1,4}|s\d{1,2}\b|\d{1,2}x\d{1,3}|season[\s._-]?\d{1,2}(?:[\s._-]*(?:episode|ep)[\s._-]?\d{1,4})?|episode[\s._-]?\d{1,4}|ep[\s._-]?\d{1,4}|e\d{2,4})\b""",
     )
 
     fun parseTitle(fileName: String): String {
@@ -184,12 +221,25 @@ object TmdbClient {
      * [EPISODE_MARKERS] strips during title matching.
      */
     fun parseEpisodeInfo(fileName: String): EpisodeInfo? {
+        // "S01EP03" / "S1 Ep 3" - the E is followed by "P", so the compact
+        // SxxExx pattern below would miss these.
+        Regex("""(?i)\bs(\d{1,2})[\s._-]*(?:episode|ep)[\s._-]?(\d{1,4})\b""")
+            .find(fileName)?.let {
+                val s = it.groupValues[1].toIntOrNull()
+                val e = it.groupValues[2].toIntOrNull()
+                if (s != null && e != null) return EpisodeInfo(s, e)
+            }
         for (p in EPISODE_PATTERNS) {
             val m = p.find(fileName) ?: continue
             val s = m.groupValues[1].toIntOrNull() ?: continue
             val e = m.groupValues[2].toIntOrNull() ?: continue
             return EpisodeInfo(s, e)
         }
+        // "Episode 5" without a season marker: season one, so the file can
+        // join a series instead of staying a loose card.
+        Regex("""(?i)\b(?:episode|ep)[\s._-]?(\d{1,4})\b""")
+            .find(fileName)?.groupValues?.get(1)?.toIntOrNull()
+            ?.let { return EpisodeInfo(1, it) }
         return null
     }
 
@@ -224,9 +274,12 @@ object TmdbClient {
         return outcome.fold(
             onSuccess = { info ->
                 TdLib.log("tmdb: '$query' -> ${info?.title ?: "no match"}")
-                cache[cacheKey] = info ?: MISS
-                info?.let { saveDisk(cacheKey, it) }
-                info
+                // Stamping the query key lets enrich()/withLogo() persist into
+                // the same disk record instead of creating stale duplicates.
+                val stamped = info?.copy(cacheKey = cacheKey)
+                cache[cacheKey] = stamped ?: MISS
+                stamped?.let { saveDisk(cacheKey, it) }
+                stamped
             },
             onFailure = { e ->
                 // Transport error: transient -> do NOT cache a MISS over it
@@ -261,9 +314,10 @@ object TmdbClient {
         return outcome.fold(
             onSuccess = { info ->
                 TdLib.log("tmdb-quick: '$query' -> ${info?.title ?: "no match"}")
-                cache[cacheKey] = info ?: MISS
-                info?.let { saveDisk(cacheKey, it) }
-                info
+                val stamped = info?.copy(cacheKey = cacheKey)
+                cache[cacheKey] = stamped ?: MISS
+                stamped?.let { saveDisk(cacheKey, it) }
+                stamped
             },
             onFailure = { e ->
                 TdLib.log("tmdb-quick: '$query' failed: ${e.message}")
@@ -463,46 +517,74 @@ object TmdbClient {
     private fun tmdbSearch(url: URL): Info? {
         val conn = url.openConnection() as HttpURLConnection
         try {
-            conn.connectTimeout = 8_000
+            conn.connectTimeout = 5_000
             conn.readTimeout = 8_000
             conn.setRequestProperty("Connection", "close")
-            if (conn.responseCode != 200) return null
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            val results = JSONObject(body).optJSONArray("results") ?: return null
-            for (i in 0 until results.length()) {
-                val r = results.getJSONObject(i)
-                val type = r.optString("media_type")
-                if (type != "movie" && type != "tv") continue
-                val title = r.optString(if (type == "movie") "title" else "name")
-                if (title.isBlank()) continue
-                val date = r.optString(if (type == "movie") "release_date" else "first_air_date")
-                val year = if (date.length >= 4) date.substring(0, 4).toIntOrNull() else null
-                val rating = if (r.has("vote_average") && !r.isNull("vote_average")) {
-                    r.optDouble("vote_average").takeIf { it > 0.0 }
-                } else {
-                    null
-                }
-                return Info(
-                    title = title,
-                    year = year,
-                    rating = rating,
-                    overview = r.optString("overview"),
-                    tmdbId = r.optInt("id", 0),
-                    mediaType = type,
-                    backdropPath = r.optString("backdrop_path").takeIf { it.isNotBlank() },
-                    posterPath = r.optString("poster_path").takeIf { it.isNotBlank() },
-                    releaseDate = date.takeIf { it.isNotBlank() },
-                )
+            val code = conn.responseCode
+            // Rate limited: back off briefly and retry once on a fresh socket.
+            if (code == 429) {
+                try { Thread.sleep(1_500) } catch (_: InterruptedException) {}
+                return tmdbSearchFresh(url)
             }
-            return null
+            if (code != 200) return null
+            return parseSearchResults(conn.inputStream.bufferedReader().use { it.readText() })
         } finally {
             conn.disconnect()
         }
     }
 
-    /** True when [info] is a TMDB hit that has not had details (genres/runtime) fetched yet. */
+    /** One fresh-socket retry pass, used after a rate-limit backoff. */
+    private fun tmdbSearchFresh(url: URL): Info? {
+        val conn = url.openConnection() as HttpURLConnection
+        try {
+            conn.connectTimeout = 5_000
+            conn.readTimeout = 8_000
+            conn.setRequestProperty("Connection", "close")
+            if (conn.responseCode != 200) return null
+            return parseSearchResults(conn.inputStream.bufferedReader().use { it.readText() })
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /** Search results are identical for both passes; keep TV's release date. */
+    private fun parseSearchResults(body: String): Info? {
+        val results = JSONObject(body).optJSONArray("results") ?: return null
+        for (i in 0 until results.length()) {
+            val r = results.getJSONObject(i)
+            val type = r.optString("media_type")
+            if (type != "movie" && type != "tv") continue
+            val title = r.optString(if (type == "movie") "title" else "name")
+            if (title.isBlank()) continue
+            val date = r.optString(if (type == "movie") "release_date" else "first_air_date")
+            val year = if (date.length >= 4) date.substring(0, 4).toIntOrNull() else null
+            val rating = if (r.has("vote_average") && !r.isNull("vote_average")) {
+                r.optDouble("vote_average").takeIf { it > 0.0 }
+            } else {
+                null
+            }
+            return Info(
+                title = title,
+                year = year,
+                rating = rating,
+                overview = r.optString("overview"),
+                tmdbId = r.optInt("id", 0),
+                mediaType = type,
+                backdropPath = r.optString("backdrop_path").takeIf { it.isNotBlank() },
+                posterPath = r.optString("poster_path").takeIf { it.isNotBlank() },
+                releaseDate = date.takeIf { it.isNotBlank() },
+            )
+        }
+        return null
+    }
+
+    /**
+     * True when [info] is a TMDB hit that still needs details (genres, runtime,
+     * cast), including disk records saved before the cast feature existed.
+     */
     fun needsDetails(info: Info?): Boolean =
-        info != null && info.tmdbId != 0 && info.genres.isEmpty() && info.mediaType != null
+        info != null && info.tmdbId != 0 && info.mediaType != null &&
+            (info.genres.isEmpty() || info.cast.isEmpty())
 
     /**
      * Fetches the TMDB details page for a hit (genres, runtime, full backdrop)
@@ -516,14 +598,69 @@ object TmdbClient {
         if (enriched != null) {
             ensureDisk(context)
             // Reuse the key the base lookup was stored under, so the enriched
-            // details (genres/runtime/cast) survive a restart too
-            val key = cache.entries.firstOrNull { it.value === info }?.key
+            // details (genres/runtime/cast) survive a restart too.
+            val key = info.cacheKey
+                ?: cache.entries.firstOrNull { it.value === info }?.key
                 ?: info.title.lowercase()
             cache[key] = enriched
             saveDisk(key, enriched)
         }
         return enriched ?: info
-    }    private fun fetchDetails(apiKey: String, info: Info): Info {
+    }
+
+    /**
+     * Resolves the official transparent title-treatment logo once, persists it
+     * alongside the cached Info, and returns the updated copy. Failures leave
+     * [info] unchanged so the hero falls back to its text title.
+     */
+    suspend fun withLogo(context: Context, info: Info): Info {
+        if (info.logoPath != null || info.tmdbId == 0 || info.mediaType == null) return info
+        return lookupGate.withPermit {
+            withContext(Dispatchers.IO) {
+                val path = runCatching { fetchLogoPath(apiKey(context), info) }.getOrNull()
+                if (path.isNullOrBlank()) info else {
+                    val out = info.copy(logoPath = path)
+                    val key = (info.cacheKey ?: info.title).lowercase()
+                    cache[key] = out
+                    ensureDisk(context)
+                    saveDisk(key, out)
+                    out
+                }
+            }
+        }
+    }
+
+    private fun fetchLogoPath(apiKey: String, info: Info): String? {
+        val url = URL(
+            "https://api.themoviedb.org/3/" + info.mediaType + "/" + info.tmdbId +
+                "/images?api_key=" + apiKey,
+        )
+        val conn = url.openConnection() as HttpURLConnection
+        try {
+            conn.connectTimeout = 8_000
+            conn.readTimeout = 8_000
+            conn.setRequestProperty("Connection", "close")
+            if (conn.responseCode != 200) return null
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val logos = JSONObject(body).optJSONArray("logos") ?: return null
+            var fallback: String? = null
+            var noLang: String? = null
+            for (i in 0 until logos.length()) {
+                val l = logos.getJSONObject(i)
+                val path = l.optString("file_path").takeIf { it.isNotBlank() } ?: continue
+                when (l.optString("iso_639_1")) {
+                    "en" -> return path
+                    "" -> if (noLang == null) noLang = path
+                    else -> if (fallback == null) fallback = path
+                }
+            }
+            return noLang ?: fallback
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun fetchDetails(apiKey: String, info: Info): Info {
         val url = URL(
             "https://api.themoviedb.org/3/" + info.mediaType + "/" + info.tmdbId +
                 "?api_key=" + apiKey + "&language=en-US&append_to_response=credits",
@@ -539,7 +676,7 @@ object TmdbClient {
             val genres = mutableListOf<String>()
             d.optJSONArray("genres")?.let { arr ->
                 for (i in 0 until arr.length()) {
-                    arr.getJSONObject(i).optString("name")?.takeIf { it.isNotBlank() }
+                    arr.getJSONObject(i).optString("name").takeIf { it.isNotBlank() }
                         ?.let { genres.add(it) }
                 }
             }
@@ -547,14 +684,23 @@ object TmdbClient {
                 "movie" -> d.optInt("runtime", 0).takeIf { it > 0 }
                 else -> d.optJSONArray("episode_run_time")?.optInt(0, 0)?.takeIf { it > 0 }
             }
+            val cast = mutableListOf<CastMember>()
             val starring = mutableListOf<String>()
             val directors = mutableListOf<String>()
             val writers = mutableListOf<String>()
             d.optJSONObject("credits")?.let { credits ->
                 credits.optJSONArray("cast")?.let { arr ->
-                    for (i in 0 until minOf(arr.length(), 6)) {
-                        arr.getJSONObject(i).optString("name").takeIf { it.isNotBlank() }
-                            ?.let { starring.add(it) }
+                    for (i in 0 until minOf(arr.length(), 12)) {
+                        val c = arr.getJSONObject(i)
+                        val name = c.optString("name").takeIf { it.isNotBlank() } ?: continue
+                        cast.add(
+                            CastMember(
+                                name = name,
+                                character = c.optString("character"),
+                                profilePath = c.optString("profile_path").takeIf { it.isNotBlank() },
+                            ),
+                        )
+                        if (starring.size < 6) starring.add(name)
                     }
                 }
                 credits.optJSONArray("crew")?.let { arr ->
@@ -588,6 +734,7 @@ object TmdbClient {
                 starring = starring,
                 directors = directors,
                 writers = writers,
+                cast = cast,
             )
         } finally {
             conn.disconnect()
@@ -602,4 +749,63 @@ object TmdbClient {
     private val JUNK_QUERY = Regex(
         """(?i)^(?:img|dsc|mvi|vid|video|movie|vig|vin|tmp|record|screen|screenshot|whatsapp)[ ._-]*(?:\d{1,8})?$""",
     )
+
+    /** Canonical metadata of one TMDB TV episode (for the episode list). */
+    data class EpisodeMeta(
+        val episode: Int,
+        val name: String,
+        val overview: String,
+        val airDate: String,
+        val stillPath: String?,
+    )
+
+    private val seasonCache = ConcurrentHashMap<String, List<EpisodeMeta>>()
+
+    /**
+     * Episodes of one season ("tv/{id}/season/{n}"), cached for the session.
+     * Failures return null so episode rows fall back to file names.
+     */
+    suspend fun seasonDetails(context: Context, tmdbId: Int, season: Int): List<EpisodeMeta>? {
+        val key = "$tmdbId:$season"
+        seasonCache[key]?.let { return it }
+        if (tmdbId <= 0 || season <= 0) return null
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val url = URL(
+                    "https://api.themoviedb.org/3/tv/$tmdbId/season/$season" +
+                        "?api_key=${apiKey(context)}&language=en-US",
+                )
+                val conn = url.openConnection() as HttpURLConnection
+                try {
+                    conn.connectTimeout = 8_000
+                    conn.readTimeout = 8_000
+                    conn.setRequestProperty("Connection", "close")
+                    if (conn.responseCode != 200) return@runCatching null
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    val arr = JSONObject(body).optJSONArray("episodes") ?: return@runCatching null
+                    val out = mutableListOf<EpisodeMeta>()
+                    for (i in 0 until arr.length()) {
+                        val e = arr.getJSONObject(i)
+                        out.add(
+                            EpisodeMeta(
+                                episode = e.optInt("episode_number", i + 1),
+                                name = e.optString("name"),
+                                overview = e.optString("overview"),
+                                airDate = e.optString("air_date").takeIf {
+                                    it.isNotBlank() && it != "null"
+                                } ?: "",
+                                stillPath = e.optString("still_path").takeIf {
+                                    it.isNotBlank() && it != "null"
+                                },
+                            ),
+                        )
+                    }
+                    if (out.isNotEmpty()) seasonCache[key] = out
+                    out.ifEmpty { null }
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrNull()
+        }
+    }
 }

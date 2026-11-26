@@ -17,14 +17,17 @@ import androidx.leanback.widget.ListRow
 import androidx.leanback.widget.ListRowPresenter
 import androidx.lifecycle.lifecycleScope
 import com.tgtv.videotv.R
+import com.tgtv.videotv.model.SeriesEntry
 import com.tgtv.videotv.model.VideoItem
 import com.tgtv.videotv.model.VideoMapper
 import com.tgtv.videotv.svc.DownloadService
 import com.tgtv.videotv.td.Credentials
 import com.tgtv.videotv.td.CloudBackup
+import com.tgtv.videotv.td.MovieRequests
 import com.tgtv.videotv.td.ProgressSync
 import com.tgtv.videotv.td.TdError
 import com.tgtv.videotv.td.TdLib
+import com.tgtv.videotv.store.ContinueDismissals
 import com.tgtv.videotv.store.VideoLibrary
 import com.tgtv.videotv.model.Watchlist
 import com.tgtv.videotv.ota.UpdateManager
@@ -49,10 +52,12 @@ class MainBrowseFragment : BrowseSupportFragment() {
     }
     private val continueCardPresenter = ContinueCardPresenter().apply {
         onLongPress = { item -> showVideoMenu(item) }
+        onDismiss = { item -> dismissContinue(item) }
         progressProvider = { item ->
             progressMap["${item.chatId}:${item.messageId}"]?.let { it.first to it.second }
         }
     }
+    private val seriesCardPresenter = SeriesCardPresenter()
     private val detailRowPresenter = DetailRowPresenter().apply {
         onLongPress = { item -> showVideoMenu(item) }
     }
@@ -91,6 +96,9 @@ class MainBrowseFragment : BrowseSupportFragment() {
                 ActionItem(ACTION_SIGN_OUT, "⎋", "Sign out", "Forget this session and start over"),
                 updateAction,
                 betaAction,
+                // New beta feature, appended so the established order above
+                // stays exactly: Search → … → Check updates → Beta.
+                ActionItem(ACTION_REQUESTS, "◈", "Movie requests", "Ask a bot for a movie · beta"),
             ),
         )
     }
@@ -122,6 +130,7 @@ class MainBrowseFragment : BrowseSupportFragment() {
                         )
                     }
                 }
+                is SeriesEntry -> startActivity(SeriesDetailsActivity.intent(requireContext(), item))
                 is ActionItem -> onAction(item)
             }
         }
@@ -269,6 +278,13 @@ class MainBrowseFragment : BrowseSupportFragment() {
             ACTION_BACKUP -> showSyncDialog(activity)
             ACTION_CHECK_UPDATES -> onUpdateCardTap(activity)
             ACTION_BETA_UPDATES -> showBetaUpdatesDialog(activity)
+            ACTION_REQUESTS -> {
+                // Engine listens for bot replies from here on, like mobile
+                viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
+                    MovieRequests.ensure(activity.applicationContext)
+                }
+                startActivity(Intent(activity, RequestsActivity::class.java))
+            }
         }
     }
 
@@ -624,6 +640,24 @@ class MainBrowseFragment : BrowseSupportFragment() {
         viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) { loadContent() }
     }
 
+    /** Close button on a Continue Watching card: hide the card, keep progress. */
+    private fun dismissContinue(item: VideoItem) {
+        val activity = activity ?: return
+        ContinueDismissals.dismiss(
+            activity,
+            item.chatId,
+            item.messageId,
+            item.fileName.ifBlank { item.title },
+        )
+        Toast.makeText(activity, "Removed from Continue Watching", Toast.LENGTH_SHORT).show()
+        forceRebuild = true
+        rebuildJob?.cancel()
+        rebuildJob = viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
+            delay(200)
+            activity.let { buildRows(it) }
+        }
+    }
+
     private fun showVideoMenu(item: VideoItem) {
         val activity = activity ?: return
         activity.runOnUiThread {
@@ -798,6 +832,12 @@ class MainBrowseFragment : BrowseSupportFragment() {
             if (posMs <= 10_000L) return@mapNotNull null
             if (durMs > 0L && posMs >= durMs * 97 / 100) return@mapNotNull null
             val item = byKey[key] ?: return@mapNotNull null
+            if (ContinueDismissals.isDismissed(
+                context,
+                item.chatId,
+                item.messageId,
+                item.fileName.ifBlank { item.title },
+            )) return@mapNotNull null
             stamp[item] = updatedMs
             item
         }.sortedByDescending { stamp[it] ?: 0L }.take(12)
@@ -829,15 +869,35 @@ class MainBrowseFragment : BrowseSupportFragment() {
                 status(activity, null)
             }
             for (row in rows) {
-                val presenter = when {
-                    // Continue cards carry art + progress bar regardless of view mode
-                    row.chatId == -3L -> continueCardPresenter
-                    Credentials.homeView(activity) == Credentials.VIEW_DETAILED -> detailRowPresenter
-                    else -> videoCardPresenter
+                // Continue cards carry art + progress bar regardless of view mode
+                if (row.chatId == -3L) {
+                    val cards = ArrayObjectAdapter(continueCardPresenter)
+                    row.items.forEach { cards.add(it) }
+                    rowsAdapter.add(ListRow(HeaderItem(row.title), cards))
+                    continue
                 }
-                val cards = ArrayObjectAdapter(presenter)
-                row.items.forEach { cards.add(it) }
-                rowsAdapter.add(ListRow(HeaderItem(row.title), cards))
+
+                // Series grouping: phone and TV both fold files carrying
+                // SxxExx markers into one show card with episodes inside.
+                // Detailed view keeps a flat file list, like mobile.
+                if (Credentials.homeView(activity) != Credentials.VIEW_DETAILED) {
+                    val folded = SeriesEntry.group(row.items)
+                    val series = folded.filterIsInstance<SeriesEntry>()
+                    val singles = folded.filterIsInstance<VideoItem>()
+                    if (series.isNotEmpty()) {
+                        val seriesCards = ArrayObjectAdapter(seriesCardPresenter)
+                        series.forEach { seriesCards.add(it) }
+                        rowsAdapter.add(ListRow(HeaderItem("${row.title} · Series"), seriesCards))
+                    }
+                    if (singles.isEmpty()) continue
+                    val cards = ArrayObjectAdapter(videoCardPresenter)
+                    singles.forEach { cards.add(it) }
+                    rowsAdapter.add(ListRow(HeaderItem(row.title), cards))
+                } else {
+                    val cards = ArrayObjectAdapter(detailRowPresenter)
+                    row.items.forEach { cards.add(it) }
+                    rowsAdapter.add(ListRow(HeaderItem(row.title), cards))
+                }
             }
             rowsAdapter.add(ListRow(HeaderItem("Settings"), actionsAdapter))
         }
@@ -1411,7 +1471,8 @@ class MainBrowseFragment : BrowseSupportFragment() {
         const val ACTION_SEARCH = 9
         const val ACTION_BACKUP = 10
         const val ACTION_SORT_VIEW = 11
-    const val ACTION_APP_ICON = 12
+        const val ACTION_APP_ICON = 12
+        const val ACTION_REQUESTS = 13
 
         /** Set when a Remove happens elsewhere; guarantees a row rebuild. */
         var forceRebuild = false

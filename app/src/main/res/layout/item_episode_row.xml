@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- One playable episode inside the series screen. Focusable as a whole so
+     the D-pad can select it; the button mirrors the same action. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@drawable/bg_action"
+    android:focusable="true"
+    android:focusableInTouchMode="true"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingStart="14dip"
+    android:paddingTop="10dip"
+    android:paddingEnd="14dip"
+    android:paddingBottom="10dip">
+
+    <ImageView
+        android:id="@+id/imgStill"
+        android:layout_width="170dip"
+        android:layout_height="96dip"
+        android:background="#FF222222"
+        android:contentDescription="@null"
+        android:scaleType="centerCrop" />
+
+    <LinearLayout
+        android:layout_width="0dip"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="16dip"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/txtEpTitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:singleLine="true"
+            android:textColor="#FFFFFFFF"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/txtEpSub"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dip"
+            android:ellipsize="end"
+            android:maxLines="2"
+            android:textColor="#B3FFFFFF"
+            android:textSize="14sp" />
+
+        <ProgressBar
+            android:id="@+id/epProgress"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="4dip"
+            android:layout_marginTop="8dip"
+            android:max="1000"
+            android:progressBackgroundTint="#55FFFFFF"
+            android:progressTint="@color/accent"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <Button
+        android:id="@+id/btnEpPlay"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="14dip"
+        android:background="@drawable/bg_circle_red"
+        android:minWidth="0dip"
+        android:minHeight="0dip"
+        android:padding="14dip"
+        android:text="▶"
+        android:textColor="#FFFFFF"
+        android:textSize="16sp" />
+</LinearLayout>

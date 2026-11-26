@@ -38,6 +38,13 @@ Also explore Mobile version : https://github.com/aravindbuilds/TGTV
 - **Settings reordered by usability** - Search, Refresh, Sort & view, Add chats and
   Sync first; one-time setup and update toggles last.
 
+## Latest from the phone app
+
+- **One card per series** - card view folds SxxEyy files into a single show card and opens a season/episode screen (highest season first).
+- **Dismiss Continue Watching** - the X on a resume card hides it from that row; the saved position is kept.
+- **Movie requests (beta)** - Settings -> Movie requests asks a Telegram movie bot for a film, joins its unlock channels in-app, saves the movie to Saved Messages, then leaves the temporary channels. Needs a user (QR) session.
+- **Richer TMDB metadata** - official title logos on the details hero, actor/role credits, rate-limit-aware retries, and enriched cache records that survive a restart.
+
 ## What came in v1.2 (stable)
 - **Watch progress syncs across your devices** — TGTV quietly writes a position
   bookmark into your Saved Messages while you watch. Open the same title later on

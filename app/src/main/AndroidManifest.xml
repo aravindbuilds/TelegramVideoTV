@@ -88,6 +88,15 @@
             android:name=".ui.DetailsActivity"
             android:exported="false"
             android:theme="@style/Theme.TgVideoTv" />
+        <activity
+            android:name=".ui.SeriesDetailsActivity"
+            android:exported="false"
+            android:theme="@style/Theme.TgVideoTv" />
+        <activity
+            android:name=".ui.RequestsActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.TgVideoTv" />
 
         <service
             android:name=".svc.DownloadService"

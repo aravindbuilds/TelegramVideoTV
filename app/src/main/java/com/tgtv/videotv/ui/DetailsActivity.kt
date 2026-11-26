@@ -45,6 +45,7 @@ class DetailsActivity : AppCompatActivity() {
 
     private val backdrop: ImageView by lazy { findViewById(R.id.backdrop) }
     private val poster: ImageView by lazy { findViewById(R.id.poster) }
+    private val imgLogo: ImageView by lazy { findViewById(R.id.imgLogo) }
     private val txtTitle: TextView by lazy { findViewById(R.id.txtTitle) }
     private val txtTagline: TextView by lazy { findViewById(R.id.txtTagline) }
     /** Composite user-rating block (star badge + value), reference layout. */
@@ -121,7 +122,12 @@ class DetailsActivity : AppCompatActivity() {
             try {
                 if (!TmdbClient.enabled(applicationContext)) return@launch
                 val info = TmdbClient.lookup(applicationContext, video.title)
-                    ?.let { base -> TmdbClient.enrich(applicationContext, base) }
+                    ?.let { base ->
+                        val enriched = TmdbClient.enrich(applicationContext, base)
+                        // Mobile's hero wordmark: one cached lookup, no extra
+                        // network pass on later visits.
+                        TmdbClient.withLogo(applicationContext, enriched)
+                    }
                     ?: return@launch
                 renderTmdb(info)
             } catch (t: Throwable) {
@@ -189,6 +195,20 @@ class DetailsActivity : AppCompatActivity() {
     private fun renderTmdb(info: TmdbClient.Info) = runOnUiThread {
         try {
             txtTitle.text = info.title
+            // Transparent title treatment replaces the plain text hero title
+            // only after the image actually arrives; no logo → no empty gap.
+            info.logoPath?.let { path ->
+                lifecycleScope.launch(Dispatchers.IO) {
+                    val bmp = runCatching { fetchBitmap(IMAGE_BASE_W500 + path) }.getOrNull()
+                    withContext(Dispatchers.Main) {
+                        if (bmp != null && txtTitle.text == info.title) {
+                            imgLogo.setImageBitmap(bmp)
+                            imgLogo.visibility = View.VISIBLE
+                            txtTitle.visibility = View.GONE
+                        }
+                    }
+                }
+            }
             if (info.tagline != null) {
                 txtTagline.text = "“${info.tagline}”"
                 txtTagline.visibility = View.VISIBLE
@@ -215,13 +235,20 @@ class DetailsActivity : AppCompatActivity() {
                 txtOverviewLabel.visibility = View.VISIBLE
                 txtOverview.text = info.overview
             }
+            // Mobile's cast row gets a one-line TV equivalent: actors with
+            // their roles when TMDB supplies them, names only as fallback.
+            val castLine = info.cast.takeIf { it.isNotEmpty() }?.let { cast ->
+                "Cast: " + cast.take(6).joinToString(", ") { c ->
+                    if (c.character.isNotBlank()) "${c.name} (${c.character})" else c.name
+                }
+            } ?: info.starring.takeIf { it.isNotEmpty() }
+                ?.let { "Starring: ${it.joinToString(", ")}" }
             val credits = listOfNotNull(
                 info.directors.takeIf { it.isNotEmpty() }
                     ?.let { "Director: ${it.joinToString(", ")}" },
                 info.writers.takeIf { it.isNotEmpty() }
                     ?.let { "Screenplay: ${it.joinToString(", ")}" },
-                info.starring.takeIf { it.isNotEmpty() }
-                    ?.let { "Starring: ${it.joinToString(", ")}" },
+                castLine,
             )
             if (credits.isNotEmpty()) {
                 txtCredits.text = credits.joinToString("  ·  ")
@@ -393,6 +420,7 @@ class DetailsActivity : AppCompatActivity() {
 
     companion object {
         private const val IMAGE_BASE_W1280 = "https://image.tmdb.org/t/p/w1280"
+        private const val IMAGE_BASE_W500 = "https://image.tmdb.org/t/p/w500"
         private const val IMAGE_BASE_W342 = "https://image.tmdb.org/t/p/w342"
         private const val EXTRA_VIDEO = "video"
         private const val EXTRA_ITEMS = "items"

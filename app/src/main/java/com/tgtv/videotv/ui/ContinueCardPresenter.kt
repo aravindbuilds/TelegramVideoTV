@@ -2,6 +2,7 @@ package com.tgtv.videotv.ui
 
 import android.view.LayoutInflater
 import android.view.ViewGroup
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -31,6 +32,9 @@ class ContinueCardPresenter : Presenter() {
 
     /** Called when the user long-presses a card. */
     var onLongPress: ((VideoItem) -> Unit)? = null
+
+    /** Called when the close button on the card is pressed. */
+    var onDismiss: ((VideoItem) -> Unit)? = null
 
     override fun onCreateViewHolder(parent: ViewGroup): ViewHolder {
         val view = LayoutInflater.from(parent.context)
@@ -69,6 +73,8 @@ class ContinueCardPresenter : Presenter() {
         val bar = card.findViewById<ProgressBar>(R.id.continueProgress)
         val meta = card.findViewById<TextView>(R.id.continueMeta)
         val art = card.findViewById<ImageView>(R.id.continueArt)
+        val dismiss = card.findViewById<ImageButton>(R.id.btnDismiss)
+        dismiss.setOnClickListener { onDismiss?.invoke(video) }
 
         val progress = progressProvider?.invoke(video)
         val posMs = progress?.first ?: 0L
