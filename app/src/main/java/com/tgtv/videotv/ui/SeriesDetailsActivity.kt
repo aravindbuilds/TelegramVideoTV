@@ -26,6 +26,9 @@ import com.tgtv.videotv.td.CloudBackup
 import com.tgtv.videotv.td.TdLib
 import com.tgtv.videotv.td.TmdbClient
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -126,8 +129,10 @@ class SeriesDetailsActivity : AppCompatActivity() {
             ).apply { marginEnd = dp(12) }
             lay.addView(chip, p)
         }
+        // Always show the chip: even a single-season show must display its
+        // season number, not just a "1 season" count in the metadata line.
         findViewById<HorizontalScrollView>(R.id.seasonScroll).visibility =
-            if (series.seasons.size > 1) View.VISIBLE else View.GONE
+            if (series.seasons.isNotEmpty()) View.VISIBLE else View.GONE
     }
 
     /** Episode rows for the active season, with TMDB names when available. */
@@ -205,14 +210,26 @@ class SeriesDetailsActivity : AppCompatActivity() {
     private fun fetchTmdb() {
         lifecycleScope.launch(Dispatchers.IO) {
             if (!TmdbClient.enabled(applicationContext)) return@launch
-            val info = TmdbClient.lookup(applicationContext, "${series.title}.S01E01.mkv")
-                ?.takeIf { it.tmdbId > 0 && it.mediaType != "movie" }
-                ?.let { TmdbClient.enrich(applicationContext, it) }
-                ?: return@launch
+            // Quick path only: no Wikipedia/DuckDuckGo fallback and no full
+            // details/cast pass here. Series screens only need id + season data,
+            // so the file rows stay usable while this resolves in the background.
+            val info = TmdbClient.lookupQuick(
+                applicationContext,
+                "${series.title}.S01E01.mkv",
+                preferTv = true,
+            )?.takeIf { it.tmdbId > 0 && it.mediaType != "movie" } ?: return@launch
             tmdbId = info.tmdbId
-            for (s in series.seasons) {
-                TmdbClient.seasonDetails(applicationContext, tmdbId, s)
-                    .takeIf { !it.isNullOrEmpty() }?.let { seasonMeta[s] = it }
+            // Seasons are independent requests; fetching them together keeps a
+            // 3-season show from taking three sequential network round-trips.
+            val fetched = coroutineScope {
+                series.seasons.map { s ->
+                    async(Dispatchers.IO) {
+                        s to TmdbClient.seasonDetails(applicationContext, tmdbId, s)
+                    }
+                }.awaitAll()
+            }
+            fetched.forEach { (s, metas) ->
+                if (!metas.isNullOrEmpty()) seasonMeta[s] = metas
             }
             withContext(Dispatchers.Main) {
                 findViewById<TextView>(R.id.txtTitle).text =

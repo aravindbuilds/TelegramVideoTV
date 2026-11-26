@@ -125,11 +125,22 @@ object VideoMapper {
         return mime.startsWith("video/") || VIDEO_EXTENSIONS.any { name.endsWith(it) }
     }
 
+    /**
+     * Library titles come from the file name - captions are frequently bot
+     * spam ("Hello 👋 MONKEY 😍") and almost never the real title. Keeping the
+     * caption out of [VideoItem.title] also stops it polluting TMDB searches.
+     * Falls back to the caption only when the file has no usable name.
+     */
     private fun titleOf(caption: String?, fileName: String?, fallback: String): String {
-        val n = fileName?.substringBeforeLast('.', fallback)?.take(48) ?: fallback
+        val cleaned = fileName
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?.substringBeforeLast('.')
+            ?.trim(' ', '_', '-', '[', ']')
+            ?.take(64)
         return when {
+            !cleaned.isNullOrBlank() -> cleaned
             !caption.isNullOrBlank() -> caption.substringBefore('\n').take(80)
-            !fileName.isNullOrBlank() -> n
             else -> fallback
         }
     }

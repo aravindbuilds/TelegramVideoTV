@@ -69,6 +69,9 @@ class DetailsActivity : AppCompatActivity() {
     private var posterUrl: String? = null
     private var backdropUrl: String? = null
 
+    /** Invalidates in-flight logo loads when a richer TMDB pass re-renders. */
+    private var tmdbRender = 0
+
     /** Stored resume position in ms; 0 = never started / watch over from 0. */
     private var resumeMs = 0L
 
@@ -121,15 +124,22 @@ class DetailsActivity : AppCompatActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             try {
                 if (!TmdbClient.enabled(applicationContext)) return@launch
-                val info = TmdbClient.lookup(applicationContext, video.title)
-                    ?.let { base ->
-                        val enriched = TmdbClient.enrich(applicationContext, base)
-                        // Mobile's hero wordmark: one cached lookup, no extra
-                        // network pass on later visits.
-                        TmdbClient.withLogo(applicationContext, enriched)
-                    }
-                    ?: return@launch
-                renderTmdb(info)
+                // Draw the quick search hit first, then enrich in place. The
+                // old full lookup could wait on Wikipedia/DuckDuckGo before
+                // anything appeared on screen.
+                val quick = TmdbClient.lookupQuick(applicationContext, video.title)
+                if (quick != null) {
+                    renderTmdb(quick)
+                    val enriched = TmdbClient.enrich(applicationContext, quick)
+                        .let { TmdbClient.withLogo(applicationContext, it) }
+                    renderTmdb(enriched)
+                } else {
+                    val full = TmdbClient.lookup(applicationContext, video.title)
+                        ?.let { TmdbClient.enrich(applicationContext, it) }
+                        ?.let { TmdbClient.withLogo(applicationContext, it) }
+                        ?: return@launch
+                    renderTmdb(full)
+                }
             } catch (t: Throwable) {
                 Log.e("Details", "TMDB render failed", t)
             }
@@ -194,6 +204,10 @@ class DetailsActivity : AppCompatActivity() {
 
     private fun renderTmdb(info: TmdbClient.Info) = runOnUiThread {
         try {
+            val renderToken = ++tmdbRender
+            // A later enriched pass may have no logo; never keep an old wordmark.
+            imgLogo.visibility = View.GONE
+            txtTitle.visibility = View.VISIBLE
             txtTitle.text = info.title
             // Transparent title treatment replaces the plain text hero title
             // only after the image actually arrives; no logo → no empty gap.
@@ -201,7 +215,7 @@ class DetailsActivity : AppCompatActivity() {
                 lifecycleScope.launch(Dispatchers.IO) {
                     val bmp = runCatching { fetchBitmap(IMAGE_BASE_W500 + path) }.getOrNull()
                     withContext(Dispatchers.Main) {
-                        if (bmp != null && txtTitle.text == info.title) {
+                        if (renderToken == tmdbRender && bmp != null && txtTitle.text == info.title) {
                             imgLogo.setImageBitmap(bmp)
                             imgLogo.visibility = View.VISIBLE
                             txtTitle.visibility = View.GONE

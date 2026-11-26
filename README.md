@@ -44,6 +44,9 @@ Also explore Mobile version : https://github.com/aravindbuilds/TGTV
 - **Dismiss Continue Watching** - the X on a resume card hides it from that row; the saved position is kept.
 - **Movie requests (beta)** - Settings -> Movie requests asks a Telegram movie bot for a film, joins its unlock channels in-app, saves the movie to Saved Messages, then leaves the temporary channels. Needs a user (QR) session.
 - **Richer TMDB metadata** - official title logos on the details hero, actor/role credits, rate-limit-aware retries, and enriched cache records that survive a restart.
+- **Season numbers, not counts** - a show card now reads *Season 1* / *Seasons 1-3*, and even single-season shows display their season chip.
+- **Two carousels per chat** - series and movies stay as separate rows but both sit under the chat name instead of becoming a separate chat section.
+- **Cleaner, faster TMDB** - library titles come from the file name (bot captions are fallback only), details show quick hits first, series results prefer TV over same-named movies, and season metadata loads in parallel.
 
 ## What came in v1.2 (stable)
 - **Watch progress syncs across your devices** — TGTV quietly writes a position

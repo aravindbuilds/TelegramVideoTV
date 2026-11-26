@@ -62,8 +62,9 @@ class SeriesCardPresenter : Presenter() {
         CoroutineScope(Dispatchers.IO).launch {
             var resolved = title
             var poster = if (TmdbClient.enabled(card.context)) {
-                runCatching { TmdbClient.lookupQuick(card.context, "$title.S01E01.mkv") }
-                    .getOrNull()?.let { info ->
+                runCatching {
+                    TmdbClient.lookupQuick(card.context, "$title.S01E01.mkv", preferTv = true)
+                }.getOrNull()?.let { info ->
                         resolved = info.title.ifBlank { title }
                         info.posterPath?.let { path ->
                             runCatching {

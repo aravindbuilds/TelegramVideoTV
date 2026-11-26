@@ -94,11 +94,20 @@
             android:textSize="14sp"
             android:visibility="gone" />
 
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dip"
+            android:text="SEASONS"
+            android:textColor="#8CFFFFFF"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
         <HorizontalScrollView
             android:id="@+id/seasonScroll"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="20dip"
+            android:layout_marginTop="8dip"
             android:scrollbars="none">
 
             <LinearLayout

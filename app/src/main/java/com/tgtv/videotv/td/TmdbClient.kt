@@ -295,12 +295,17 @@ object TmdbClient {
      * unmatched titles fail in seconds instead of minutes - the details
      * screen keeps the full [lookup] pipeline for those.
      */
-    suspend fun lookupQuick(context: Context, fileName: String): Info? {
+    suspend fun lookupQuick(
+        context: Context,
+        fileName: String,
+        preferTv: Boolean = false,
+    ): Info? {
         ensureDisk(context)
         val apiKey = apiKey(context)
         val query = parseTitle(fileName)
         if (query.isBlank() || JUNK_QUERY.matches(query.trim())) return null
-        val cacheKey = query.lowercase()
+        // Series and movies can share a name; keep their quick-cached hits apart.
+        val cacheKey = (if (preferTv) "tv:" else "") + query.lowercase()
         cache[cacheKey]?.let { return it.takeUnless { hit -> hit === MISS } }
         val outcome = lookupGate.withPermit {
             withContext(Dispatchers.IO) {
@@ -308,7 +313,7 @@ object TmdbClient {
                     cache[cacheKey] = disk
                     TdLib.log("tmdb-quick: '$query' (disk)")
                     Result.success<Info?>(disk)
-                } ?: runCatching { searchWithRetries(apiKey, query) }
+                } ?: runCatching { searchWithRetries(apiKey, query, preferTv) }
             }
         }
         return outcome.fold(
@@ -362,7 +367,11 @@ object TmdbClient {
 
     /** Attempt pipeline for one base title: fuzzy + year-stripped variants.
      *  Throws when every attempt died on a transport error (never the API's fault). */
-    private fun searchWithRetries(apiKey: String, base: String): Info? {
+    private fun searchWithRetries(
+        apiKey: String,
+        base: String,
+        preferTv: Boolean = false,
+    ): Info? {
         val collapsed = collapseDoubles(base)
         val yearless = removeYears(base)
         val attempts = linkedSetOf(base, collapsed, yearless, collapseDoubles(yearless))
@@ -383,7 +392,7 @@ object TmdbClient {
             if (attempt.isBlank()) continue
             attempted++
             try {
-                fetchOnce(apiKey, attempt)?.let { return it }
+                fetchOnce(apiKey, attempt, preferTv)?.let { return it }
             } catch (e: Exception) {
                 transportFails++
                 lastError = e
@@ -500,21 +509,21 @@ object TmdbClient {
      * intermittently reset mid-handshake ("connection reset by peer"), so each
      * request uses a fresh socket (Connection: close) and gets one retry.
      */
-    private fun fetchOnce(apiKey: String, query: String): Info? {
+    private fun fetchOnce(apiKey: String, query: String, preferTv: Boolean = false): Info? {
         val url = URL(
             "https://api.themoviedb.org/3/search/multi?api_key=" + apiKey +
                 "&query=" + URLEncoder.encode(query, "UTF-8") +
                 "&include_adult=false&language=en-US&page=1",
         )
         return try {
-            tmdbSearch(url)
+            tmdbSearch(url, preferTv)
         } catch (e: java.io.IOException) {
             try { Thread.sleep(400) } catch (_: InterruptedException) {}
-            tmdbSearch(url)
+            tmdbSearch(url, preferTv)
         }
     }
 
-    private fun tmdbSearch(url: URL): Info? {
+    private fun tmdbSearch(url: URL, preferTv: Boolean = false): Info? {
         val conn = url.openConnection() as HttpURLConnection
         try {
             conn.connectTimeout = 5_000
@@ -524,56 +533,63 @@ object TmdbClient {
             // Rate limited: back off briefly and retry once on a fresh socket.
             if (code == 429) {
                 try { Thread.sleep(1_500) } catch (_: InterruptedException) {}
-                return tmdbSearchFresh(url)
+                return tmdbSearchFresh(url, preferTv)
             }
             if (code != 200) return null
-            return parseSearchResults(conn.inputStream.bufferedReader().use { it.readText() })
+            return parseSearchResults(conn.inputStream.bufferedReader().use { it.readText() }, preferTv)
         } finally {
             conn.disconnect()
         }
     }
 
     /** One fresh-socket retry pass, used after a rate-limit backoff. */
-    private fun tmdbSearchFresh(url: URL): Info? {
+    private fun tmdbSearchFresh(url: URL, preferTv: Boolean = false): Info? {
         val conn = url.openConnection() as HttpURLConnection
         try {
             conn.connectTimeout = 5_000
             conn.readTimeout = 8_000
             conn.setRequestProperty("Connection", "close")
             if (conn.responseCode != 200) return null
-            return parseSearchResults(conn.inputStream.bufferedReader().use { it.readText() })
+            return parseSearchResults(conn.inputStream.bufferedReader().use { it.readText() }, preferTv)
         } finally {
             conn.disconnect()
         }
     }
 
-    /** Search results are identical for both passes; keep TV's release date. */
-    private fun parseSearchResults(body: String): Info? {
+    /**
+     * Search results are identical for both passes; keep TV's release date.
+     * For episode files prefer a TV result over a same-named movie.
+     */
+    private fun parseSearchResults(body: String, preferTv: Boolean = false): Info? {
         val results = JSONObject(body).optJSONArray("results") ?: return null
-        for (i in 0 until results.length()) {
-            val r = results.getJSONObject(i)
-            val type = r.optString("media_type")
-            if (type != "movie" && type != "tv") continue
-            val title = r.optString(if (type == "movie") "title" else "name")
-            if (title.isBlank()) continue
-            val date = r.optString(if (type == "movie") "release_date" else "first_air_date")
-            val year = if (date.length >= 4) date.substring(0, 4).toIntOrNull() else null
-            val rating = if (r.has("vote_average") && !r.isNull("vote_average")) {
-                r.optDouble("vote_average").takeIf { it > 0.0 }
-            } else {
-                null
+        val passes = if (preferTv) listOf("tv", null) else listOf(null)
+        for (wanted in passes) {
+            for (i in 0 until results.length()) {
+                val r = results.getJSONObject(i)
+                val type = r.optString("media_type")
+                if (type != "movie" && type != "tv") continue
+                if (wanted != null && type != wanted) continue
+                val title = r.optString(if (type == "movie") "title" else "name")
+                if (title.isBlank()) continue
+                val date = r.optString(if (type == "movie") "release_date" else "first_air_date")
+                val year = if (date.length >= 4) date.substring(0, 4).toIntOrNull() else null
+                val rating = if (r.has("vote_average") && !r.isNull("vote_average")) {
+                    r.optDouble("vote_average").takeIf { it > 0.0 }
+                } else {
+                    null
+                }
+                return Info(
+                    title = title,
+                    year = year,
+                    rating = rating,
+                    overview = r.optString("overview"),
+                    tmdbId = r.optInt("id", 0),
+                    mediaType = type,
+                    backdropPath = r.optString("backdrop_path").takeIf { it.isNotBlank() },
+                    posterPath = r.optString("poster_path").takeIf { it.isNotBlank() },
+                    releaseDate = date.takeIf { it.isNotBlank() },
+                )
             }
-            return Info(
-                title = title,
-                year = year,
-                rating = rating,
-                overview = r.optString("overview"),
-                tmdbId = r.optInt("id", 0),
-                mediaType = type,
-                backdropPath = r.optString("backdrop_path").takeIf { it.isNotBlank() },
-                posterPath = r.optString("poster_path").takeIf { it.isNotBlank() },
-                releaseDate = date.takeIf { it.isNotBlank() },
-            )
         }
         return null
     }

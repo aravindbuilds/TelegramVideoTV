@@ -20,11 +20,20 @@ data class SeriesEntry(
     val seasons: List<Int> =
         episodes.map { TmdbClient.parseEpisodeInfo(it.fileName)?.season ?: 1 }.distinct().sorted()
 
-    /** "2 seasons · 12 episodes" (singular-aware) line for cards/chips. */
+    /**
+     * Season numbers, not a count: "Season 2 · 12 episodes" or
+     * "Seasons 1–3 · 30 episodes". Files without an explicit season land in
+     * season 1, so the badge still shows a real number instead of "1 season".
+     */
     fun metaLine(): String {
-        val s = seasons.size
+        val sTxt = when {
+            seasons.isEmpty() -> "Episodes"
+            seasons.size == 1 -> "Season ${seasons.first()}"
+            seasons.last() - seasons.first() == seasons.size - 1 ->
+                "Seasons ${seasons.first()}–${seasons.last()}"
+            else -> "Seasons " + seasons.joinToString(", ")
+        }
         val e = episodes.size
-        val sTxt = if (s == 1) "1 season" else "$s seasons"
         val eTxt = if (e == 1) "1 episode" else "$e episodes"
         return "$sTxt · $eTxt"
     }

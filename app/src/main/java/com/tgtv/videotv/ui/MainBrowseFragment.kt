@@ -879,6 +879,8 @@ class MainBrowseFragment : BrowseSupportFragment() {
 
                 // Series grouping: phone and TV both fold files carrying
                 // SxxExx markers into one show card with episodes inside.
+                // Both carousels sit under the chat's name (series first,
+                // movies second) instead of becoming a separate chat row.
                 // Detailed view keeps a flat file list, like mobile.
                 if (Credentials.homeView(activity) != Credentials.VIEW_DETAILED) {
                     val folded = SeriesEntry.group(row.items)
@@ -887,7 +889,7 @@ class MainBrowseFragment : BrowseSupportFragment() {
                     if (series.isNotEmpty()) {
                         val seriesCards = ArrayObjectAdapter(seriesCardPresenter)
                         series.forEach { seriesCards.add(it) }
-                        rowsAdapter.add(ListRow(HeaderItem("${row.title} · Series"), seriesCards))
+                        rowsAdapter.add(ListRow(HeaderItem(row.title), seriesCards))
                     }
                     if (singles.isEmpty()) continue
                     val cards = ArrayObjectAdapter(videoCardPresenter)
