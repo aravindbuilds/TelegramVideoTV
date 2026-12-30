@@ -42,6 +42,8 @@ class MainBrowseFragment : BrowseSupportFragment() {
 
     private var loading = false
     private var sentToLogin = false
+    /** Chat ids already given one server-search recovery attempt this process. */
+    private val recoveryTried = mutableSetOf<Long>()
 
     // Card renderers, shared by every row so image caches and the
     // long-press handler are reused across rebuilds.
@@ -949,27 +951,54 @@ class MainBrowseFragment : BrowseSupportFragment() {
         // Trust the live session type (GetMe) - the login-mode pref can be
         // stale after pairing via phone QR without passing LoginActivity
         val isUser = TdLib.ensureMe()
+        val storedChats = context?.let { VideoLibrary.chatIds(it) } ?: emptyList()
+        val storedTitles = storedChats.associate { (id, title, _) -> id to title }
+        val storedDates = storedChats.associate { (id, _, newest) -> id to newest }
         if (isUser) {
             // Phone/QR user sessions can see the entire account, which is
-            // overwhelming (and privacy-hostile) on a shared TV. Pin the
-            // library to Saved Messages by default - the one chat that
-            // exists precisely for this "send it to my TV" use. The Saved
-            // Messages chat id IS the user's own id; ownChat() waits out
-            // the fresh-login race where GetChat still says "not found".
-            val saved = TdLib.ownChat() ?: return emptyList()
-            val chats = mutableListOf(saved)
-            val savedId = saved.id
-            pinnedChatIds().filter { it != savedId }.forEach { id ->
-                runCatching { TdLib.send(TdApi.GetChat(id)) as? TdApi.Chat }
-                    .getOrNull()?.let { chats.add(it) }
+            // overwhelming (and privacy-hostile) on a shared TV. Show only
+            // Saved Messages (the "send it to my TV" chat) plus chats picked
+            // in Settings -> Add chats. Never gate the selected chats on
+            // Saved Messages resolving: on some accounts the own-chat dialog
+            // is missing from TDLib's dialog list, and bailing out here used
+            // to paint an empty library over already-indexed videos.
+            val ids = (listOfNotNull(TdLib.me?.id) + pinnedChatIds()).distinct()
+            val chats = mutableListOf<TdApi.Chat>()
+            val seen = mutableSetOf<Long>()
+            for (id in ids) {
+                // OpenChat forces TDLib to load the dialog even when it is
+                // not in the main chat list yet, so GetChat / GetChatHistory
+                // can resolve it.
+                val opened = runCatching { TdLib.send(TdApi.OpenChat(id)) }.isSuccess
+                var chat = TdLib.chatCache[id]
+                    ?: runCatching { TdLib.send(TdApi.GetChat(id)) as? TdApi.Chat }.getOrNull()
+                if (chat == null && !opened && storedTitles[id] != null && recoveryTried.add(id)) {
+                    // A stale dialog list (e.g. after QR pairing in a database
+                    // from another account) can make LoadChats answer 404
+                    // "Not Found" and prevent any dialog from being fetched.
+                    // A server chat search by the locally stored title asks
+                    // Telegram about this chat and lets TDLib materialize it.
+                    runCatching {
+                        TdLib.send(TdApi.SearchChatsOnServer(storedTitles[id]!!, null, 20))
+                    }
+                    if (runCatching { TdLib.send(TdApi.OpenChat(id)) }.isSuccess) {
+                        chat = TdLib.chatCache[id]
+                            ?: runCatching { TdLib.send(TdApi.GetChat(id)) as? TdApi.Chat }.getOrNull()
+                    }
+                }
+                if (chat == null) {
+                    chat = TdApi.Chat().apply {
+                        this.id = id
+                        title = storedTitles[id] ?: "Chat $id"
+                    }
+                }
+                if (seen.add(chat.id)) chats.add(chat)
             }
-            return chats
+            return chats.sortedByDescending { it.lastMessage?.date ?: storedDates[it.id] ?: 0 }
         }
         // Chats stored in the local index let the library paint right away;
         // only when there is NOTHING stored yet (fresh bot install) wait for
         // the UpdateNewChat stream - bots learn chats only as messages land.
-        val ctx = context
-        val storedChats = ctx?.let { VideoLibrary.chatIds(it) } ?: emptyList()
         if (TdLib.chatCache.isEmpty() && storedChats.isEmpty()) {
             val deadline = withTimeoutOrNull(10_000L) {
                 while (TdLib.chatCache.isEmpty()) delay(250)
@@ -990,10 +1019,8 @@ class MainBrowseFragment : BrowseSupportFragment() {
         // This is what makes bot sessions survive cold starts: TDLib 1.8
         // announces a group to the bot only when a NEW message lands there,
         // so without this the library would stay empty until one does.
-        val storedDates = mutableMapOf<Long, Int>()
         storedChats.forEach { (id, title, newest) ->
             if (!known.add(id)) return@forEach
-            storedDates[id] = newest
             val live = runCatching {
                 TdLib.send(TdApi.GetChat(id)) as? TdApi.Chat
             }.getOrNull()
@@ -1154,34 +1181,40 @@ class MainBrowseFragment : BrowseSupportFragment() {
             Credentials.loginMode(context) == Credentials.MODE_USER
 
         if (isUser) {
-            val found = mutableListOf<Pair<TdApi.Message, VideoItem>>()
-            runCatching {
-                TdLib.send(TdApi.GetChatHistory(chat.id, 0, 0, LIMIT, false))
-            }.onSuccess { hist ->
-                hist.messages?.forEach {
-                    // Sync bookmarks from the other device merge into the
-                    // local store here; they are never shown as videos
-                    if (ProgressSync.observeMessage(context, chat.id, it)) return@forEach
-                    VideoMapper.mapMessage(it, chat.title)?.let { v -> found.add(it to v) }
+            // Materialize the dialog if TDLib hasn't loaded it into the chat
+            // list yet; otherwise GetChatHistory/SearchChatMessages answer
+            // "Chat not found" even when the account has message history.
+            val opened = runCatching { TdLib.send(TdApi.OpenChat(chat.id)) }.isSuccess
+            if (opened) {
+                val found = mutableListOf<Pair<TdApi.Message, VideoItem>>()
+                runCatching {
+                    TdLib.send(TdApi.GetChatHistory(chat.id, 0, 0, LIMIT, false))
+                }.onSuccess { hist ->
+                    hist.messages?.forEach {
+                        // Sync bookmarks from the other device merge into the
+                        // local store here; they are never shown as videos
+                        if (ProgressSync.observeMessage(context, chat.id, it)) return@forEach
+                        VideoMapper.mapMessage(it, chat.title)?.let { v -> found.add(it to v) }
+                    }
                 }
-            }
 
-            if (found.size < LIMIT) {
-                for (filter in VideoMapper.filters) {
-                    runCatching {
-                        TdLib.send(
-                            TdApi.SearchChatMessages(chat.id, null, "", null, 0L, 0, LIMIT, filter),
-                        )
-                    }.onSuccess { res ->
-                        res.messages?.forEach {
-                            VideoMapper.mapMessage(it, chat.title)?.let { v -> found.add(it to v) }
+                if (found.size < LIMIT) {
+                    for (filter in VideoMapper.filters) {
+                        runCatching {
+                            TdLib.send(
+                                TdApi.SearchChatMessages(chat.id, null, "", null, 0L, 0, LIMIT, filter),
+                            )
+                        }.onSuccess { res ->
+                            res.messages?.forEach {
+                                VideoMapper.mapMessage(it, chat.title)?.let { v -> found.add(it to v) }
+                            }
                         }
                     }
                 }
-            }
-            found.forEach { (msg, item) ->
-                scanned.add(item)
-                VideoLibrary.upsert(context, item, msg.date)
+                found.forEach { (msg, item) ->
+                    scanned.add(item)
+                    VideoLibrary.upsert(context, item, msg.date)
+                }
             }
         }
 

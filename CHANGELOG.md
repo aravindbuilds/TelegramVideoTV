@@ -22,6 +22,7 @@ Work still in progress is tracked in [TODO.md](TODO.md).
 - Card metadata shows season numbers instead of a season count.
 
 ### Fixed
+- Selected chats and their indexed videos load even when TDLib's dialog list is stale/missing the chat — the library no longer comes up empty after selecting chats; `OpenChat` plus a one-time server search tries to materialize the dialog so live history can load.
 - Bot captions no longer become library titles or TMDB queries — file names are used first, captions are fallback only.
 - Playback error messages stay generic; they never mention codecs or the emulator.
 - Sort & view lists every option with the active one checked.

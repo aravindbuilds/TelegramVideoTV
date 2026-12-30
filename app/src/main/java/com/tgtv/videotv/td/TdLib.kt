@@ -233,11 +233,17 @@ object TdLib {
     suspend fun ownChat(): TdApi.Chat? {
         if (!ensureMe()) return null
         val userId = me?.id ?: return null
+        chatCache[userId]?.let { return it }
         if (chatCache.isEmpty()) runCatching { loadChatsBlocking() }
-        repeat(6) { attempt ->
+        // A chat may exist on the account without being in TDLib's loaded
+        // dialog list (archived, fresh QR login, or dialog dropped locally).
+        // OpenChat asks Telegram to materialize the dialog before GetChat.
+        runCatching { send(TdApi.OpenChat(userId)) }
+        chatCache[userId]?.let { return it }
+        repeat(4) { attempt ->
             runCatching { send(TdApi.GetChat(userId)) as? TdApi.Chat }
                 .getOrNull()?.let { return it }
-            delay(500L * (attempt + 1))
+            delay(400L * (attempt + 1))
         }
         log("ownChat: GetChat($userId) still unresolved after retries")
         return null
